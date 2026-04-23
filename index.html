@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>携程智旅3.0 | 动态LBS采集与隐私合规引擎</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <style>
+        :root {
+            --ctrip-blue: #0086F6;
+            --ctrip-dark: #002244;
+            --ctrip-light: #E6F4FF;
+            --bg-color: #f4f7f9;
+            --card-bg: #ffffff;
+            --danger: #FF3B30;
+            --warning: #FFA100;
+            --success: #00C269;
+            --text-main: #333333;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+        body { background-color: var(--bg-color); padding: 20px; color: var(--text-main); display: flex; flex-direction: column; height: 100vh;}
+
+        /* Header */
+        .header {
+            background: var(--card-bg); padding: 15px 24px; border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.05); margin-bottom: 20px;
+            display: flex; justify-content: space-between; align-items: center;
+            border-left: 5px solid var(--ctrip-blue); flex-shrink: 0;
+        }
+        .header h1 { font-size: 20px; font-weight: 700; color: var(--ctrip-dark); }
+        .live-status { background: var(--ctrip-light); color: var(--ctrip-blue); padding: 6px 15px; border-radius: 20px; font-size: 13px; font-weight: bold; display: flex; align-items: center; gap: 8px; }
+        .pulse { width: 8px; height: 8px; background: var(--success); border-radius: 50%; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(0, 194, 105, 0.7); } 70% { box-shadow: 0 0 0 6px rgba(0, 194, 105, 0); } 100% { box-shadow: 0 0 0 0 rgba(0, 194, 105, 0); } }
+
+        /* Main Grid */
+        .layout-grid { display: grid; grid-template-columns: 360px 1fr; gap: 24px; flex: 1; overflow: hidden; }
+
+        /* Left: Phone Mockup */
+        .phone-container { background: var(--card-bg); border-radius: 16px; padding: 20px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); display: flex; flex-direction: column; align-items: center; position: relative;}
+        .phone-title { width: 100%; font-size: 15px; font-weight: bold; margin-bottom: 15px; color: var(--ctrip-blue); display: flex; justify-content: space-between;}
+        
+        .iphone-frame {
+            width: 330px; height: 680px; border: 12px solid #1c1c1e; border-radius: 40px;
+            position: relative; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.15); background: #fff;
+        }
+        #map { width: 100%; height: 100%; z-index: 1; }
+
+        /* 隐私授权弹窗 */
+        .privacy-overlay {
+            position: absolute; inset: 0; background: rgba(0,0,0,0.4); z-index: 500;
+            display: flex; align-items: center; justify-content: center; opacity: 0; pointer-events: none; transition: opacity 0.3s;
+        }
+        .privacy-overlay.show { opacity: 1; pointer-events: all; }
+        
+        .privacy-box {
+            background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px);
+            width: 80%; border-radius: 16px; text-align: center; overflow: hidden;
+            transform: scale(0.9); transition: transform 0.3s cubic-bezier(0.17, 0.67, 0.2, 1);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+        }
+        .privacy-overlay.show .privacy-box { transform: scale(1); }
+        
+        .privacy-icon { font-size: 32px; color: var(--ctrip-blue); margin-top: 20px; }
+        .privacy-title { font-weight: bold; font-size: 15px; margin: 10px 15px 5px; color: #111;}
+        .privacy-desc { font-size: 12px; color: #666; margin: 0 20px 20px; line-height: 1.5; }
+        
+        .privacy-actions { display: flex; flex-direction: column; border-top: 1px solid rgba(0,0,0,0.1); }
+        .privacy-btn { background: none; border: none; padding: 12px; font-size: 15px; cursor: pointer; transition: background 0.2s; }
+        .privacy-btn:hover { background: rgba(0,0,0,0.05); }
+        .privacy-allow { font-weight: bold; color: var(--ctrip-blue); border-bottom: 1px solid rgba(0,0,0,0.1); }
+        .privacy-deny { color: var(--danger); }
+
+        /* Phone Modal (Bottom Sheet) */
+        .phone-modal-overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.4); z-index: 100;
+            display: flex; align-items: flex-end; opacity: 0; pointer-events: none; transition: opacity 0.3s;
+        }
+        .phone-modal-overlay.show { opacity: 1; pointer-events: all; }
+        
+        .phone-modal-content {
+            background: #fff; width: 100%; max-height: 85%; border-radius: 20px 20px 0 0;
+            display: flex; flex-direction: column; transform: translateY(100%); transition: transform 0.4s cubic-bezier(0.17, 0.67, 0.2, 1);
+        }
+        .phone-modal-overlay.show .phone-modal-content { transform: translateY(0); }
+
+        .p-modal-header { background: linear-gradient(135deg, var(--ctrip-blue), #0067CC); padding: 15px; color: white; border-radius: 20px 20px 0 0; display: flex; align-items: center; gap: 10px; }
+        .p-modal-icon { font-size: 24px; background: rgba(255,255,255,0.2); width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 50%; }
+        .p-modal-title { font-weight: bold; font-size: 15px; }
+
+        .p-modal-body { padding: 15px; overflow-y: auto; }
+        .trigger-tag { background: #e8f5e9; color: #2e7d32; padding: 8px 10px; border-radius: 6px; font-size: 12px; font-weight: bold; margin-bottom: 15px; display: flex; align-items: center; gap: 5px; }
+        .q-text { font-size: 16px; font-weight: bold; margin-bottom: 12px; color: #111; line-height: 1.4;}
+        
+        .opt-btn { background: #f8f9fa; border: 1px solid #eee; padding: 12px; border-radius: 12px; margin-bottom: 10px; display: flex; align-items: center; gap: 12px; cursor: pointer; transition: 0.2s; }
+        .opt-btn:active, .opt-btn:hover { background: var(--ctrip-light); border-color: var(--ctrip-blue); transform: scale(0.98); }
+        .opt-emoji { font-size: 24px; }
+        .opt-text { font-weight: bold; font-size: 14px; }
+
+        .p-modal-footer { padding: 15px; border-top: 1px solid #eee; text-align: center; }
+        .progress-bg { height: 6px; background: #eee; border-radius: 3px; overflow: hidden; margin-bottom: 10px; }
+        .progress-fill { height: 100%; background: var(--ctrip-blue); width: 0%; transition: width 0.3s; }
+        .skip-btn { color: #999; font-size: 12px; background: none; border: none; cursor: pointer; }
+
+        .overlay-success {
+            position: absolute; inset: 0; background: rgba(255,255,255,0.95); z-index: 200;
+            display: none; flex-direction: column; justify-content: center; align-items: center; text-align: center;
+        }
+
+        /* Right: Dashboard */
+        .dashboard { display: flex; flex-direction: column; gap: 15px; overflow-y: auto; padding-right: 10px; }
+        .card { background: var(--card-bg); border-radius: 12px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,0.03); border: 1px solid #f0f0f0;}
+        .card-title { font-size: 15px; font-weight: bold; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid #f5f5f5; padding-bottom: 10px; }
+
+        /* controls */
+        .control-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; }
+        .select-box { padding: 10px; border-radius: 8px; border: 1px solid #ddd; font-size: 14px; outline: none; background: #fafafa;}
+        .btn { padding: 10px; border: none; border-radius: 8px; font-size: 13px; font-weight: bold; cursor: pointer; color: white; display: flex; align-items: center; justify-content: center; gap: 5px; transition: 0.2s;}
+        .btn-enter { background: var(--ctrip-blue); }
+        .btn-leave { background: var(--success); }
+        .btn-reset { background: #666; }
+        .btn-warning { background: var(--danger); grid-column: span 2; font-size: 14px;}
+        .btn-warning:hover { background: #d32f2f; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+        .kpi-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; }
+        .kpi-box { border-radius: 8px; padding: 15px; border-left: 4px solid var(--ctrip-blue); background: #fdfdfd; box-shadow: 0 1px 4px rgba(0,0,0,0.02); transition: all 0.3s;}
+        .kpi-val { font-size: 24px; font-weight: 800; margin: 5px 0; color: var(--ctrip-dark); }
+        .kpi-label { font-size: 12px; color: #777; }
+        .kpi-box.danger-mode { border-left-color: var(--danger); background: #fff0f0; }
+
+        table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+        th { padding: 10px; background: #f8f9fa; color: #777; font-weight: 600; border-bottom: 2px solid #eee; }
+        td { padding: 12px 10px; border-bottom: 1px solid #f0f0f0; transition: background 0.3s;}
+        .badge { padding: 4px 8px; border-radius: 4px; font-size: 11px; font-weight: bold; }
+        .badge-safe { background: #E8F5E9; color: #2E7D32; }
+        .badge-warn { background: #FFF3E0; color: #EF6C00; }
+        .badge-danger { background: #FFEBEE; color: #C62828; animation: blinkBg 1s infinite alternate;}
+        @keyframes blinkBg { from { background: #FFEBEE; } to { background: #ffcdd2; } }
+
+        .console-box { background: #1e1e1e; border-radius: 8px; padding: 12px; height: 140px; overflow-y: auto; font-family: 'Courier New', monospace; font-size: 12px; color: #d4d4d4; }
+        .log-time { color: #569cd6; }
+        .log-privacy { color: #FFA100; }
+        .log-alert { color: #ff5252; font-weight: bold; }
+
+        /* ================= 超大版：雷达呼吸波纹定位图标 ================= */
+        .custom-user-marker { background: transparent; border: none; }
+        .user-marker-container {
+            width: 80px; height: 80px; position: relative; /* 尺寸翻倍 */
+            display: flex; align-items: center; justify-content: center;
+        }
+        .user-marker-core {
+            background: var(--success); width: 40px; height: 40px; /* 核心放大 */
+            border-radius: 50%; border: 3px solid white; /* 加粗边框 */
+            box-shadow: 0 0 15px rgba(0,0,0,0.5); /* 加深阴影 */
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-size: 20px; z-index: 2; /* 字体放大 */
+        }
+        .user-marker-pulse {
+            position: absolute; width: 100%; height: 100%;
+            background: rgba(0, 194, 105, 0.4); border-radius: 50%;
+            animation: radarPulse 1.5s infinite ease-out; z-index: 1;
+        }
+        @keyframes radarPulse {
+            0% { transform: scale(0.4); opacity: 1; }
+            100% { transform: scale(1.5); opacity: 0; }
+        }
+        
+        /* 景点 POI 图标同步放大 */
+        .poi-marker { font-size: 36px; line-height: 1; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.4));}
+
+        /* 全局大屏数据弹窗 */
+        .global-modal-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 15, 30, 0.8); backdrop-filter: blur(5px);
+            z-index: 9999; display: none; align-items: center; justify-content: center;
+            opacity: 0; transition: opacity 0.3s ease;
+        }
+        .global-modal-overlay.show { opacity: 1; }
+        
+        .global-modal-container {
+            background: #f4f7f9; width: 900px; max-width: 95vw; max-height: 90vh;
+            border-radius: 16px; overflow: hidden; display: flex; flex-direction: column;
+            transform: scale(0.95) translateY(20px); transition: all 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+            box-shadow: 0 30px 60px rgba(0,0,0,0.4);
+        }
+        .global-modal-overlay.show .global-modal-container { transform: scale(1) translateY(0); }
+
+        .g-header {
+            background: linear-gradient(135deg, #002244 0%, #0066cc 100%);
+            padding: 20px 30px; color: white; display: flex; justify-content: space-between; align-items: center;
+            transition: background 0.5s;
+        }
+        .g-header.header-danger { background: linear-gradient(135deg, #b71c1c 0%, #d32f2f 100%); }
+        .g-header h2 { font-size: 1.5rem; margin: 0; font-weight: bold; }
+        .g-close { background: rgba(255,255,255,0.2); border: none; color: white; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; transition: 0.2s; }
+        .g-close:hover { background: rgba(255,255,255,0.4); transform: rotate(90deg); }
+
+        .g-body { padding: 30px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px;}
+        
+        .g-kpi-row { display: flex; gap: 20px; }
+        .g-kpi-card { flex: 1; background: white; padding: 20px; border-radius: 12px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+        .g-kpi-val { font-size: 2rem; font-weight: bold; margin-top: 10px;}
+
+        .g-content-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+        .g-chart-box { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); }
+        .chart-wrapper { position: relative; height: 280px; width: 100%; display: flex; justify-content: center;}
+
+        .g-ai-box { background: #002244; color: white; padding: 25px; border-radius: 12px; box-shadow: 0 8px 20px rgba(0,0,0,0.15); transition: background 0.5s;}
+        .g-ai-box.ai-danger { background: #3e0b0b; border: 2px solid #ff5252;}
+        .g-ai-tag { display: inline-block; padding: 6px 15px; border-radius: 20px; font-weight: bold; font-size: 14px; margin-bottom: 15px; background: rgba(255,255,255,0.15);}
+        .g-ai-tag.tag-danger { background: #ff5252; color: white; animation: blinkBg 1s infinite alternate;}
+
+    </style>
+</head>
+<body>
+
+    <div class="header">
+        <h1>携程智旅 3.0 | LBS采集与隐私合规决策中台</h1>
+        <div class="live-status"><div class="pulse"></div> 隐私加密传输中 (End-to-End Encrypted)</div>
+    </div>
+
+    <div class="layout-grid">
+        <div class="phone-container">
+            <div class="phone-title">
+                <span>📱 C端体感触点还原</span>
+                <span style="font-size: 12px; color: #888;" id="distance-indicator">距离中心: 500m</span>
+            </div>
+            <div class="iphone-frame">
+                <div id="map"></div>
+
+                <div class="privacy-overlay" id="privacyModal">
+                    <div class="privacy-box">
+                        <div class="privacy-icon"><i class="fas fa-location-arrow"></i></div>
+                        <div class="privacy-title">“携程旅行”想使用您的位置</div>
+                        <div class="privacy-desc">我们需要获取您的地理位置，以便在您到达或离开景区时，为您提供智能行程路线优化及体感服务反馈功能。我们承诺严格保护您的隐私。</div>
+                        <div class="privacy-actions">
+                            <button class="privacy-btn privacy-allow" onclick="handlePermission(true)">允许获取</button>
+                            <button class="privacy-btn privacy-deny" onclick="handlePermission(false)">不允许</button>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="phone-modal-overlay" id="phoneModal">
+                    <div class="phone-modal-content">
+                        <div class="p-modal-header">
+                            <div class="p-modal-icon">🏛️</div>
+                            <div class="p-modal-title" id="pm-title">刚游完大三巴牌坊</div>
+                        </div>
+                        <div class="p-modal-body">
+                            <div class="trigger-tag"><i class="fas fa-location-arrow"></i> LBS 智能触发：离开景区超 500 米</div>
+                            <div class="q-text" id="pm-question">问题加载中...</div>
+                            <div id="pm-options"></div>
+                        </div>
+                        <div class="p-modal-footer">
+                            <div style="display:flex; justify-content:space-between; font-size:12px; color:#666; margin-bottom:5px;">
+                                <span>反馈进度</span><span id="pm-progress-text">1/2</span>
+                            </div>
+                            <div class="progress-bg"><div class="progress-fill" id="pm-progress-fill"></div></div>
+                            <button class="skip-btn" onclick="closePhoneModal()">稍后再说</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="overlay-success" id="phoneOverlay"></div>
+            </div>
+        </div>
+
+        <div class="dashboard">
+            <div class="card">
+                <div class="card-title"><i class="fas fa-sliders-h"></i> LBS 地理围栏事件注入台</div>
+                <div class="control-grid">
+                    <select class="select-box" id="traveler-type">
+                        <option value="family">👨‍👩‍👧‍👦 设定客群：带娃家庭 (易受台阶影响)</option>
+                        <option value="elderly">👴👵 设定客群：银发族 (关注体力消耗)</option>
+                        <option value="photo">📷 设定客群：观光打卡 (关注人流密度)</option>
+                    </select>
+                    <div style="display: flex; gap: 10px;">
+                        <button class="btn btn-enter" id="btn-enter" onclick="requestPermission()"><i class="fas fa-walking"></i> 进入</button>
+                        <button class="btn btn-leave" id="btn-leave" onclick="simulateLeave()" disabled><i class="fas fa-sign-out-alt"></i> 离场</button>
+                        <button class="btn btn-reset" onclick="resetSim()"><i class="fas fa-redo"></i></button>
+                    </div>
+                    
+                    <button class="btn btn-warning" onclick="simulateBatchData()"><i class="fas fa-fast-forward"></i> [压测] 一键注入 1000 份【带娃家庭】离场数据</button>
+                </div>
+            </div>
+
+            <div class="kpi-row">
+                <div class="kpi-box" id="kpi-box-total">
+                    <div class="kpi-label">今日总收录体感标签</div>
+                    <div class="kpi-val" id="kpi-total">1,024</div>
+                </div>
+                <div class="kpi-box">
+                    <div class="kpi-label">动态打包转化提升</div>
+                    <div class="kpi-val" style="color: var(--success);">+24.5%</div>
+                </div>
+                <div class="kpi-box" id="kpi-box-rate">
+                    <div class="kpi-label">当前客群负反馈率</div>
+                    <div class="kpi-val" id="kpi-rate" style="color: var(--ctrip-blue);">0%</div>
+                </div>
+            </div>
+
+            <div class="card" style="padding: 15px;">
+                <div class="card-title"><i class="fas fa-terminal"></i> 隐私脱敏数据流水线 (Stream)</div>
+                <div class="console-box" id="console-log">
+                    <div class="log-entry"><span class="log-time">[System]</span> C2B 反向反馈收集系统初始化就绪.</div>
+                </div>
+            </div>
+
+            <div class="card">
+                <div class="card-title"><i class="fas fa-brain"></i> Layer 2: 动态打包分发策略池</div>
+                <table>
+                    <thead>
+                        <tr><th>核心 POI 节点</th><th>当前测试客群</th><th>实时风险率</th><th>自动化调度指令</th></tr>
+                    </thead>
+                    <tbody id="strategy-table"></tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div class="global-modal-overlay" id="globalAnalysisModal">
+        <div class="global-modal-container">
+            <div class="g-header" id="g-header">
+                <h2><i class="fas fa-chart-line"></i> RLHF 模型动态调参报告 (闭环生成)</h2>
+                <button class="g-close" onclick="closeAnalysis()"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="g-body">
+                <div class="g-kpi-row">
+                    <div class="g-kpi-card">
+                        <div style="color: #777; font-size: 14px;">本次 LBS 会话入库标签</div>
+                        <div class="g-kpi-val" id="g-kpi-session" style="color: var(--ctrip-blue);">0</div>
+                    </div>
+                    <div class="g-kpi-card">
+                        <div style="color: #777; font-size: 14px;">目标客群痛点阻力率</div>
+                        <div class="g-kpi-val" id="g-kpi-rate" style="color: var(--danger);">0%</div>
+                    </div>
+                    <div class="g-kpi-card">
+                        <div style="color: #777; font-size: 14px;">AI 决策置信度</div>
+                        <div class="g-kpi-val" style="color: var(--success);">98.2%</div>
+                    </div>
+                </div>
+                <div class="g-content-grid">
+                    <div class="g-chart-box">
+                        <h3 style="font-size: 16px; margin-bottom: 20px; color:#333; text-align: center;">体感数据情感收敛分布</h3>
+                        <div class="chart-wrapper">
+                            <canvas id="analysisChart"></canvas>
+                        </div>
+                    </div>
+                    <div class="g-ai-box" id="g-ai-box">
+                        <div style="font-size: 18px; font-weight: bold; margin-bottom: 20px;"><i class="fas fa-microchip"></i> 携程智能引擎 3.0 决策下发</div>
+                        <div id="g-ai-content"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const POI = {
+            id: 'sanba', name: '大三巴牌坊', center: [22.1977, 113.5409], radius: 250,
+            questions: {
+                family: [
+                    { q: '推婴儿车游览大三巴方便吗？', opts: [
+                        { emoji: '😊', text: '很方便', val: 'positive' },
+                        { emoji: '😐', text: '勉强能推', val: 'neutral' },
+                        { emoji: '😫', text: '极度不便(台阶多)', val: 'negative' }
+                    ]},
+                    { q: '会将此路线推荐给其他带娃家庭吗？', opts: [
+                        { emoji: '👍', text: '必须推荐', val: 'positive' },
+                        { emoji: '👎', text: '不推荐', val: 'negative' }
+                    ]}
+                ],
+                elderly: [
+                    { q: '走 68 级台阶感觉体力消耗大吗？', opts: [
+                        { emoji: '😊', text: '还好', val: 'positive' },
+                        { emoji: '😫', text: '太累吃不消', val: 'negative' }
+                    ]}
+                ],
+                photo: [
+                    { q: '现场人流密度影响您出片吗？', opts: [
+                        { emoji: '📸', text: '能拍到好片', val: 'positive' },
+                        { emoji: '🚫', text: '人太多没法拍', val: 'negative' }
+                    ]}
+                ]
+            }
+        };
+
+        let state = {
+            map: null, userMarker: null, type: 'family',
+            userPos: [22.1930, 113.5440], 
+            qList: [], qIndex: 0,
+            stats: { family: { t: 0, n: 0 }, elderly: { t: 0, n: 0 }, photo: { t: 0, n: 0 } },
+            totalTags: 1024, sessionTags: 0
+        };
+        let myChart = null;
+
+        window.onload = () => {
+            state.map = L.map('map', { zoomControl: false, attributionControl: false }).setView(POI.center, 16);
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(state.map);
+            L.circle(POI.center, { color: '#0086F6', fillOpacity: 0.15, radius: POI.radius }).addTo(state.map);
+            L.marker(POI.center, { icon: L.divIcon({ className: 'poi-marker', html: '🏛️' }) }).addTo(state.map);
+            
+            // 使用放大后的脉冲人像 marker
+            state.userMarker = L.marker(state.userPos, { 
+                icon: L.divIcon({ 
+                    className: 'custom-user-marker', 
+                    html: `<div class="user-marker-container">
+                             <div class="user-marker-pulse"></div>
+                             <div class="user-marker-core"><i class="fas fa-street-view"></i></div>
+                           </div>`,
+                    iconSize: [80, 80],
+                    iconAnchor: [40, 40]
+                }) 
+            }).addTo(state.map);
+            
+            document.getElementById('traveler-type').addEventListener('change', (e) => {
+                state.type = e.target.value; updateDashboard();
+            });
+            updateDashboard();
+        };
+
+        function requestPermission() {
+            document.getElementById('btn-enter').disabled = true;
+            document.getElementById('traveler-type').disabled = true;
+            logConsole(`[Privacy] 正在请求用户定位授权...`, false);
+            document.getElementById('privacyModal').classList.add('show');
+        }
+
+        async function handlePermission(granted) {
+            document.getElementById('privacyModal').classList.remove('show');
+            if (granted) {
+                logConsole(`[Privacy] 用户已允许定位授权。启动 LBS 引擎。`, true);
+                await proceedEnterPOI();
+            } else {
+                logConsole(`[Privacy] <span class="log-privacy">⚠️ 用户拒绝定位，LBS 服务已降级终止。</span>`);
+                const overlay = document.getElementById('phoneOverlay');
+                overlay.innerHTML = `
+                    <div style="font-size: 50px; margin-bottom: 10px;">🚫</div>
+                    <div style="font-weight: bold; font-size: 18px; color:var(--text-main);">未获取位置权限</div>
+                    <div style="font-size: 13px; color:#888; margin-top:5px; text-align:center; padding: 0 20px;">携程非常尊重您的隐私。<br>智能推送服务已被禁用。</div>
+                `;
+                overlay.style.display = 'flex';
+                setTimeout(() => { overlay.style.display = 'none'; resetSim(); }, 2000);
+            }
+        }
+
+        function moveMarker(target, duration) {
+            return new Promise(res => {
+                const start = state.userMarker.getLatLng();
+                const startTime = Date.now();
+                function step() {
+                    let p = (Date.now() - startTime) / duration;
+                    if (p > 1) p = 1;
+                    const lat = start.lat + (target[0] - start.lat) * p;
+                    const lng = start.lng + (target[1] - start.lng) * p;
+                    state.userMarker.setLatLng([lat, lng]);
+                    document.getElementById('distance-indicator').innerText = `距离中心: ${Math.round(state.map.distance([lat,lng], POI.center))}m`;
+                    if (p < 1) requestAnimationFrame(step);
+                    else res();
+                }
+                step();
+            });
+        }
+
+        async function proceedEnterPOI() {
+            logConsole(`GPS定位: 用户进入大三巴牌坊地理围栏...`);
+            await moveMarker(POI.center, 1500);
+            document.getElementById('btn-leave').disabled = false;
+        }
+
+        async function simulateLeave() {
+            document.getElementById('btn-leave').disabled = true;
+            logConsole(`GPS定位: 用户离开景区...`);
+            await moveMarker([22.1930, 113.5440], 1500);
+            logConsole(`触发: 满足离场 LBS 条件，下发极简问卷`, true);
+            startFeedback();
+        }
+
+        function resetSim() {
+            state.userMarker.setLatLng([22.1930, 113.5440]);
+            document.getElementById('btn-enter').disabled = false;
+            document.getElementById('btn-leave').disabled = true;
+            document.getElementById('traveler-type').disabled = false;
+            document.getElementById('distance-indicator').innerText = `距离中心: 500m`;
+        }
+
+        function simulateBatchData() {
+            document.getElementById('traveler-type').value = 'family';
+            state.type = 'family';
+
+            const batchSize = 1000;
+            const negSize = 800;
+
+            state.totalTags += batchSize;
+            state.sessionTags += batchSize;
+            state.stats['family'].t += batchSize;
+            state.stats['family'].n += negSize;
+
+            logConsole(`[压测系统] 正在并发模拟 1,000 个【带娃家庭】离场 LBS 事件...`, true);
+            setTimeout(() => {
+                logConsole(`[数据风暴] <span class="log-alert">⚠️ 异常预警！检测到 800 份标签为"极度不便(台阶多)"</span>`);
+                updateDashboard();
+                setTimeout(() => { triggerGlobalAnalysis(); }, 800);
+            }, 500);
+        }
+
+        function startFeedback() {
+            state.qList = POI.questions[state.type];
+            state.qIndex = 0;
+            state.sessionTags = 0;
+            document.getElementById('phoneModal').classList.add('show');
+            renderQ();
+        }
+
+        function renderQ() {
+            const q = state.qList[state.qIndex];
+            document.getElementById('pm-question').innerText = q.q;
+            document.getElementById('pm-progress-text').innerText = `${state.qIndex + 1}/${state.qList.length}`;
+            document.getElementById('pm-progress-fill').style.width = ((state.qIndex) / state.qList.length) * 100 + '%';
+
+            let html = '';
+            q.opts.forEach(o => {
+                html += `<div class="opt-btn" onclick="answer('${o.val}', '${o.text}')"><span class="opt-emoji">${o.emoji}</span><span class="opt-text">${o.text}</span></div>`;
+            });
+            document.getElementById('pm-options').innerHTML = html;
+        }
+
+        function answer(val, text) {
+            state.totalTags++; state.sessionTags++; state.stats[state.type].t++;
+            let isNeg = (val === 'negative');
+            if (isNeg) state.stats[state.type].n++;
+            
+            logConsole(`[匿名数据入库] UserID_Hash=a7f2*, Tribe=${state.type}, Ans="${text}", ACTION=${isNeg?'PENALTY':'KEEP'}`, isNeg);
+            updateDashboard();
+
+            state.qIndex++;
+            if (state.qIndex < state.qList.length) renderQ();
+            else finishFeedback();
+        }
+
+        function finishFeedback() {
+            document.getElementById('pm-progress-fill').style.width = '100%';
+            setTimeout(() => {
+                document.getElementById('phoneModal').classList.remove('show');
+                const overlay = document.getElementById('phoneOverlay');
+                overlay.innerHTML = `
+                    <div style="font-size: 50px; margin-bottom: 10px;">✅</div>
+                    <div style="font-weight: bold; font-size: 18px; color:var(--ctrip-blue);">反馈已成功提交</div>
+                    <div style="font-size: 13px; color:#888; margin-top:5px;">正在优化您的 AI 行程...</div>
+                `;
+                overlay.style.display = 'flex';
+                
+                setTimeout(() => {
+                    overlay.style.display = 'none';
+                    resetSim();
+                    triggerGlobalAnalysis(); 
+                }, 1200);
+            }, 300);
+        }
+
+        function closePhoneModal() { document.getElementById('phoneModal').classList.remove('show'); resetSim(); }
+
+        function updateDashboard() {
+            document.getElementById('kpi-total').innerText = state.totalTags.toLocaleString();
+            const s = state.stats[state.type];
+            const rate = s.t > 0 ? Math.round((s.n / s.t) * 100) : 0;
+            
+            const rateEl = document.getElementById('kpi-rate');
+            const rateBox = document.getElementById('kpi-box-rate');
+            
+            rateEl.innerText = rate + '%';
+            
+            if (rate >= 60) {
+                rateEl.style.color = 'var(--danger)';
+                rateBox.classList.add('danger-mode');
+            } else if (rate >= 30) {
+                rateEl.style.color = 'var(--warning)';
+                rateBox.classList.remove('danger-mode');
+            } else {
+                rateEl.style.color = 'var(--ctrip-blue)';
+                rateBox.classList.remove('danger-mode');
+            }
+
+            let badge = rate >= 60 ? 'badge-danger' : (rate >= 30 ? 'badge-warn' : 'badge-safe');
+            let bText = rate >= 60 ? '🔴 重度熔断' : (rate >= 30 ? '🟡 轻度降权' : '🟢 正常分发');
+            let bDesc = rate >= 60 ? '切断动态打包流量池' : (rate >= 30 ? '降排序并强制警示' : '正常打包计价');
+            
+            let tName = document.getElementById('traveler-type').options[document.getElementById('traveler-type').selectedIndex].text.split('：')[1];
+
+            document.getElementById('strategy-table').innerHTML = `
+                <tr style="${rate >= 60 ? 'background: #fff0f0;' : ''}">
+                    <td><strong>大三巴牌坊</strong></td>
+                    <td>${tName.split(' ')[0]}</td>
+                    <td><b style="font-size:16px; color:${rate>=60?'red':''}">${rate}%</b></td>
+                    <td><span class="badge ${badge}">${bText}</span><div style="font-size:11px;color:#888;margin-top:4px">${bDesc}</div></td>
+                </tr>
+            `;
+        }
+
+        function logConsole(msg, hl = false) {
+            const box = document.getElementById('console-log');
+            const time = new Date().toLocaleTimeString('en-US', {hour12:false});
+            box.innerHTML += `<div class="log-entry"><span class="log-time">[${time}]</span> <span style="color:${hl?'#4af626':'inherit'}">${msg}</span></div>`;
+            box.scrollTop = box.scrollHeight;
+        }
+
+        function triggerGlobalAnalysis() {
+            const modal = document.getElementById('globalAnalysisModal');
+            modal.style.display = 'flex';
+            void modal.offsetWidth;
+            modal.classList.add('show');
+
+            const s = state.stats[state.type];
+            const rate = s.t > 0 ? Math.round((s.n / s.t) * 100) : 0;
+            let tName = document.getElementById('traveler-type').options[document.getElementById('traveler-type').selectedIndex].text.split('：')[1].split(' ')[0];
+
+            document.getElementById('g-kpi-session').innerText = state.sessionTags.toLocaleString();
+            document.getElementById('g-kpi-rate').innerText = rate + '%';
+
+            let strategy = '', desc = '';
+            
+            document.getElementById('g-header').classList.remove('header-danger');
+            document.getElementById('g-ai-box').classList.remove('ai-danger');
+
+            if (rate >= 60) {
+                document.getElementById('g-header').classList.add('header-danger');
+                document.getElementById('g-ai-box').classList.add('ai-danger');
+                
+                strategy = '<i class="fas fa-exclamation-triangle"></i> 触发重度熔断机制 (Severe Restriction)';
+                desc = `系统接收到海量强烈的负向奖励信号（负面率高达 ${rate}%）。<br><br><b>🔴 RLHF 自动调参指令下发：</b><br>1. 在后续针对【${tName}】的 AI 闭环打包中，将“大三巴牌坊”算法权重强制归零。<br>2. 行程单自动将其屏蔽，强制替换为同级别无障碍友好的替代 POI（如：路环市区）。<br>3. 向相关线路供应商下发改进工单。`;
+            } else if (rate >= 30) {
+                strategy = '🟡 触发轻度降权 (Warning Alert)';
+                desc = `检测到一定的体感阻力。<br><br><b>RLHF 自动调参指令：</b><br>保留推荐池资格，但在前端页面强制外显风险标签（如：“台阶极多，请慎重”），赋予用户“确定性”。`;
+            } else {
+                strategy = '🟢 正常流量分发 (Normal Dist)';
+                desc = `客群体验良好，闭环顺畅。<br><br><b>RLHF 自动调参指令：</b><br>维持当前算法权重，允许基于 Revenue Management 理论在高峰期对该套餐实施微小溢价。`;
+            }
+
+            document.getElementById('g-ai-content').innerHTML = `
+                <div class="g-ai-tag ${rate >= 60 ? 'tag-danger' : ''}">${strategy}</div>
+                <div style="line-height: 1.8; color:#e0e0e0; font-size:15px;">${desc}</div>
+            `;
+
+            setTimeout(() => {
+                renderChart(s.t, s.n);
+            }, 300);
+        }
+
+        function renderChart(total, neg) {
+            const ctx = document.getElementById('analysisChart');
+            if (myChart) myChart.destroy();
+
+            let pos = Math.max(total - neg, 1);
+            let n = Math.max(neg, 0);
+            if (total > 0 && total === neg) pos = 0; 
+
+            myChart = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: ['正面/中性反馈 (Positive)', '负面/痛点预警 (Negative)'],
+                    datasets: [{
+                        data: [pos, n],
+                        backgroundColor: ['#00C269', '#FF3B30'],
+                        borderWidth: 0, hoverOffset: 5
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false, 
+                    cutout: '60%',
+                    plugins: {
+                        legend: { position: 'bottom', labels: { padding: 15, font: { size: 13 } } }
+                    },
+                    animation: {
+                        animateScale: true,
+                        animateRotate: true
+                    }
+                }
+            });
+        }
+
+        function closeAnalysis() {
+            const modal = document.getElementById('globalAnalysisModal');
+            modal.classList.remove('show');
+            setTimeout(() => { modal.style.display = 'none'; }, 300);
+        }
+
+    </script>
+</body>
+</html>
